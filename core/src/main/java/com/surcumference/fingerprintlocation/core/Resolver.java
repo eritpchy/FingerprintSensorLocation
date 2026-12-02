@@ -81,7 +81,8 @@ public final class Resolver {
     private static boolean configuration(Observation.Source source) {
         return source == Observation.Source.COMMUNITY_ROM_CONFIGURATION
                 || source == Observation.Source.STOCK_FIRMWARE_CONFIGURATION
-                || source == Observation.Source.CALLER_FIRMWARE_CONFIGURATION;
+                || source == Observation.Source.CALLER_FIRMWARE_CONFIGURATION
+                || source == Observation.Source.PUBLISHED_FIRMWARE_CONFIGURATION;
     }
     private static boolean confirmed(int index, List<Observation> candidates, List<Geometry.Bounds> bounds) {
         if (configuration(candidates.get(index).source)) return false;

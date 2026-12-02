@@ -83,6 +83,64 @@ public class StockFirmwareGeometryProfileTest {
         Probe singleHash=new Probe();pixel.collect("Google","Pixel 8 Pro","husky","BP1A.250505.005.B1","BP1A.250505.005.B1",
                 "13277630",f,-1,true,profile.HAL_SHA256,singleHash);assertNull(singleHash.resolve(f,-1).bounds);
     }
+    Resolution published(String[] id, Geometry.DisplayFrame f, int sensor, boolean feature, Probe probe) {
+        PublishedFirmwareGeometryProfile.NOTHING_A069_B4_1_260808_1352.collect(
+                id[0],id[1],id[2],id[3],id[4],id[5],f,sensor,feature,probe);
+        return probe.resolve(f,sensor);
+    }
+    @Test public void publishedReportIsExplicitlyUnverifiedAndUsesCommonTransforms() {
+        for(int rotation=0;rotation<4;rotation++) {
+            Geometry.DisplayFrame f=new Geometry.DisplayFrame("primary",0,918,2040,1224,2720,rotation);
+            Resolution r=published(identity,f,-1,true,new Probe());
+            Geometry.Bounds expected=f.toLogical(new Geometry.Bounds(509,2382,715,2588),Geometry.Space.NATIVE_NATURAL);
+            assertEquals(Resolution.Status.FOUND,r.status);assertFalse(r.corroborated);
+            assertEquals(Observation.Source.PUBLISHED_FIRMWARE_CONFIGURATION,r.selected.source);
+            assertEquals(expected.left,r.bounds.left,0.001);assertEquals(expected.top,r.bounds.top,0.001);
+            assertEquals(expected.right,r.bounds.right,0.001);assertEquals(expected.bottom,r.bounds.bottom,0.001);
+            assertTrue(r.selected.evidence.contains("installed component NOT verified"));
+            assertTrue(r.selected.evidence.contains(profile.HAL_SHA256));
+        }
+    }
+    @Test public void publishedReportRequiresExactFirmwareHardwareAndFrame() {
+        for(int i=0;i<identity.length;i++) {
+            String[] other=identity.clone();other[i]="other";
+            assertNull(published(other,frame(0),-1,true,new Probe()).bounds);
+        }
+        assertNull(published(identity,frame(0),0,true,new Probe()).bounds);
+        assertNull(published(identity,frame(0),-1,false,new Probe()).bounds);
+        for(Geometry.DisplayFrame f:new Geometry.DisplayFrame[]{
+                new Geometry.DisplayFrame("external",1,1224,2720,1224,2720,0),
+                new Geometry.DisplayFrame("primary",0,1080,2400,1080,2400,0),
+                new Geometry.DisplayFrame("primary",0,1000,2400,1224,2720,0)})
+            assertNull(published(identity,f,-1,true,new Probe()).bounds);
+    }
+    @Test public void publishedReportPreservesRuntimeAndAccessDiagnostics() {
+        Probe runtime=new Probe();runtime.add(new Observation(-1,"",Observation.Type.OPTICAL,Observation.Source.ANDROID_PROPERTIES,
+                Geometry.Space.NATIVE_NATURAL,Geometry.Bounds.circle(612,2400,80),"runtime"));
+        Resolution r=published(identity,frame(0),-1,true,runtime);
+        assertEquals(Observation.Source.ANDROID_PROPERTIES,r.selected.source);assertEquals(1,r.observations.size());
+        Probe side=new Probe();side.add(new Observation(-1,"",Observation.Type.SIDE,Observation.Source.CALLER_PROVIDER,
+                Geometry.Space.NATIVE_NATURAL,null,"runtime"));
+        assertEquals(Resolution.Status.NOT_UNDER_DISPLAY,published(identity,frame(0),-1,true,side).status);
+        Probe conflict=new Probe();conflict.add(new Observation(-1,"",Observation.Type.SIDE,Observation.Source.CALLER_PROVIDER,
+                Geometry.Space.NATIVE_NATURAL,null,"a"));conflict.add(new Observation(-1,"",Observation.Type.OPTICAL,
+                Observation.Source.ANDROID_PROPERTIES,Geometry.Space.NATIVE_NATURAL,null,"b"));
+        assertEquals(Resolution.Status.CONFLICT,published(identity,frame(0),-1,true,conflict).status);
+        Probe denied=new Probe();denied.issue("restricted",Resolution.Issue.Code.ACCESS_DENIED);
+        Resolution report=published(identity,frame(0),-1,true,denied);assertEquals(Resolution.Status.FOUND,report.status);
+        assertEquals(Resolution.Issue.Code.ACCESS_DENIED,report.issues.get(0).code);
+    }
+    @Test public void publishedReportCannotCorroborateRuntimeOrConfirmAPlaceholder() {
+        for(boolean placeholder:new boolean[]{false,true}) {
+            Probe p=new Probe();Geometry.Bounds b=placeholder?Geometry.Bounds.circle(540,1636,130):Geometry.Bounds.circle(612,2485,103);
+            p.add(new Observation(-1,"",Observation.Type.OPTICAL,Observation.Source.ANDROID_PROPERTIES,
+                    Geometry.Space.NATIVE_NATURAL,b,"runtime",placeholder));
+            p.add(new Observation(-1,"",Observation.Type.UNDER_DISPLAY,Observation.Source.PUBLISHED_FIRMWARE_CONFIGURATION,
+                    Geometry.Space.NATIVE_NATURAL,b,"published report"));
+            Resolution r=p.resolve(frame(0),-1);assertFalse(r.corroborated);
+            assertEquals(placeholder?Observation.Source.PUBLISHED_FIRMWARE_CONFIGURATION:Observation.Source.ANDROID_PROPERTIES,r.selected.source);
+        }
+    }
     @Test public void runtimeAndExteriorEvidenceArePreserved() {
         Probe runtime=new Probe();runtime.add(new Observation(-1,"",Observation.Type.OPTICAL,Observation.Source.ANDROID_PROPERTIES,
                 Geometry.Space.NATIVE_NATURAL,Geometry.Bounds.circle(612,2400,80),"runtime"));

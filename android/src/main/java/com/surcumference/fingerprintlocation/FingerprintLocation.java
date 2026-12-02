@@ -22,6 +22,7 @@ public final class FingerprintLocation {
         public final SystemUiDumpReader systemUiDump;
         public final CommunityGeometryProfile communityGeometry;
         public final StockFirmwareGeometryProfile stockFirmwareGeometry;
+        public final PublishedFirmwareGeometryProfile publishedFirmwareGeometry;
         public final FirmwareComponentReader stockFirmwareComponentReader;
         public final List<Provider> providers;
         private Options(Builder builder) {
@@ -29,6 +30,7 @@ public final class FingerprintLocation {
             systemUiDump = builder.systemUiDump;
             communityGeometry = builder.communityGeometry;
             stockFirmwareGeometry = builder.stockFirmwareGeometry;
+            publishedFirmwareGeometry = builder.publishedFirmwareGeometry;
             stockFirmwareComponentReader = builder.stockFirmwareComponentReader;
             includeVivoService = builder.includeVivoService; vivoServiceTimeoutMillis = builder.vivoServiceTimeoutMillis;
             includeDeviceSpecifications = builder.includeDeviceSpecifications;
@@ -44,6 +46,7 @@ public final class FingerprintLocation {
             private SystemUiDumpReader systemUiDump;
             private CommunityGeometryProfile communityGeometry;
             private StockFirmwareGeometryProfile stockFirmwareGeometry;
+            private PublishedFirmwareGeometryProfile publishedFirmwareGeometry;
             private FirmwareComponentReader stockFirmwareComponentReader;
             private final List<Provider> providers = new ArrayList<>();
             public Builder sensorId(int id) { if (id < -1) throw new IllegalArgumentException(); sensorId = id; return this; }
@@ -56,6 +59,10 @@ public final class FingerprintLocation {
             }
             public Builder stockFirmwareGeometry(StockFirmwareGeometryProfile profile) {
                 stockFirmwareGeometry = java.util.Objects.requireNonNull(profile); return this;
+            }
+            /** Explicitly accepts a published report, without verifying installed component bytes. Disabled by default. */
+            public Builder publishedFirmwareGeometry(PublishedFirmwareGeometryProfile profile) {
+                publishedFirmwareGeometry = java.util.Objects.requireNonNull(profile); return this;
             }
             /** Used only with an explicitly selected stock profile; results retain caller provenance. */
             public Builder stockFirmwareComponentReader(FirmwareComponentReader reader) {
@@ -113,6 +120,13 @@ public final class FingerprintLocation {
                 DeviceSpecifications.collect(android.os.Build.MANUFACTURER, android.os.Build.MODEL, frame,
                         options.sensorId, scoped.getPackageManager().hasSystemFeature("android.hardware.fingerprint"), probe);
             } catch (RuntimeException unavailable) { AndroidProviders.failure("device-specifications", unavailable, probe); }
+        }
+        if (options.publishedFirmwareGeometry != null) {
+            try {
+                options.publishedFirmwareGeometry.collect(android.os.Build.MANUFACTURER,android.os.Build.MODEL,
+                        android.os.Build.DEVICE,android.os.Build.ID,android.os.Build.DISPLAY,android.os.Build.VERSION.INCREMENTAL,
+                        frame,options.sensorId,scoped.getPackageManager().hasSystemFeature("android.hardware.fingerprint"),probe);
+            } catch (RuntimeException unavailable) { AndroidProviders.failure("published-firmware-geometry",unavailable,probe); }
         }
         try {
             if (!frame.sameConfiguration(displayFrame(display))) {

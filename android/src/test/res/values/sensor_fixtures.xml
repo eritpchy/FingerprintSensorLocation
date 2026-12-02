@@ -49,4 +49,12 @@
     </array>
     <array name="sfps_mixed"><item>@array/sfps_default_entry</item><item>@array/sfps_short_entry</item></array>
     <array name="sfps_mixed_reversed"><item>@array/sfps_short_entry</item><item>@array/sfps_default_entry</item></array>
+    <array name="udfps_boolean"><item>true</item><item>true</item><item>true</item></array>
+    <array name="udfps_color"><item>#00000001</item><item>#00000001</item><item>#00000001</item></array>
+    <array name="udfps_decimal"><item>540</item><item>2100</item><item>60</item></array>
+    <array name="udfps_hex"><item>0x21c</item><item>0x834</item><item>0x3c</item></array>
+    <array name="sfps_boolean"><item>@array/sfps_boolean_entry</item></array>
+    <array name="sfps_boolean_entry"><item>local:1</item><item>true</item><item>true</item><item>true</item></array>
+    <array name="sfps_color"><item>@array/sfps_color_entry</item></array>
+    <array name="sfps_color_entry"><item>local:1</item><item>#00000001</item><item>#00000001</item><item>#00000001</item></array>
 </resources>

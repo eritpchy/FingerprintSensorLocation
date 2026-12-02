@@ -59,10 +59,12 @@ public final class VendorProperties {
         if (value == null) return UNKNOWN;
         switch (value.trim().toLowerCase(java.util.Locale.ROOT)) {
             case "optical": case "udfps_optical": return OPTICAL;
-            case "ultrasonic": case "udfps": return ULTRASONIC;
+            case "ultrasonic": return ULTRASONIC;
+            case "udfps": return UNDER_DISPLAY;
             case "side": return SIDE;
             case "rear": case "back": return REAR;
-            case "home": case "front": return HOME;
+            case "home": return HOME;
+            case "front": return FRONT;
             default: return UNKNOWN;
         }
     }
@@ -90,15 +92,52 @@ public final class VendorProperties {
         if (!type.underDisplay()) return;
         String size = read(reader, "persist.vendor.fingerprint.optical.iconsize", probe);
         String bottom = read(reader, "persist.vendor.fingerprint.optical.iconlocation", probe);
-        if (size.isEmpty() || bottom.isEmpty()) return;
+        if (size.isEmpty()) return;
         try {
-            double diameter = number(size), margin = number(bottom);
+            double margin = bottom.isEmpty() ? 0 : number(bottom);
+            if (margin == 0) {
+                oplusLocations(reader, sensorId, type, size, probe);
+                return;
+            }
+            double diameter = number(size);
             if (diameter <= 0 || margin < 0) throw new IllegalArgumentException();
             Geometry.Bounds bounds = Geometry.Bounds.circle(display.nativeWidth / 2.0,
                     display.nativeHeight - margin, diameter / 2);
             probe.add(new Observation(sensorId, "", type, OPLUS_PROPERTIES, Geometry.Space.NATIVE_NATURAL_AXES,
                     bounds, "persist.vendor.fingerprint.optical.iconlocation+iconsize"));
         } catch (IllegalArgumentException bad) { probe.issue("oplus-properties", INVALID_DATA); }
+    }
+    private static void oplusLocations(PropertyReader reader, int sensorId, Observation.Type type,
+                                       String size, Probe probe) {
+        String key = "persist.vendor.fingerprint.optical.sensorlocation";
+        String value = read(reader, key, probe);
+        if (value.isEmpty()) {
+            key = "persist.vendor.fingerprint.side.sensorlocation";
+            value = read(reader, key, probe);
+        }
+        if (value.isEmpty()) return;
+        try {
+            int radius = Integer.parseInt(size) / 2;
+            if (radius <= 0) throw new IllegalArgumentException();
+            String[] entries = value.split("\\|", -1);
+            if (entries.length > 16) throw new IllegalArgumentException();
+            Geometry.Bounds first = null;
+            String firstDisplay = "";
+            for (int i = 0; i < entries.length; i++) {
+                String[] fields = entries[i].split("::", -1);
+                if (fields.length < 2 || fields.length > 3) throw new IllegalArgumentException();
+                int x = Integer.parseInt(fields[0].trim()), y = Integer.parseInt(fields[1].trim());
+                if (x < 0 || y < 0 || (fields.length == 3 && fields[2].length() > 128))
+                    throw new IllegalArgumentException();
+                if (i == 0) {
+                    first = Geometry.Bounds.circle(x, y, radius);
+                    firstDisplay = fields.length == 3 && !fields[2].isEmpty() ? "local:" + fields[2] : "";
+                }
+            }
+            // The OPlus shim applies iconsize only to its first location, not every display entry.
+            probe.add(new Observation(sensorId, firstDisplay, type, OPLUS_PROPERTIES,
+                    Geometry.Space.NATIVE_NATURAL_AXES, first, key + "+iconsize(first location)"));
+        } catch (IllegalArgumentException bad) { probe.issue(key, INVALID_DATA); }
     }
     private static void xiaomi(PropertyReader reader, Geometry.DisplayFrame display, int sensorId,
                                String prefix, Probe probe) {

@@ -55,6 +55,7 @@ public final class MainActivity extends Activity {
     private boolean ifaa;
     private boolean deviceSpecifications;
     private boolean stockFirmwareGeometry;
+    private boolean publishedFirmwareGeometry;
     private com.surcumference.fingerprintlocation.FirmwareComponentReader firmwareReader;
     private SystemUiDumpReader systemUiDump;
     private String json = "";
@@ -90,24 +91,30 @@ public final class MainActivity extends Activity {
             ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
             clipboard.setPrimaryClip(ClipData.newPlainText("Fingerprint location diagnostic", json));
         });
+        qr = button(controls, "QR JSON", this::showQr);
         content.addView(controls);
         LinearLayout rotation = new LinearLayout(this);
         button(rotation, "Portrait", () -> setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT));
         button(rotation, "Landscape", () -> setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE));
         button(rotation, "Close", this::finish);content.addView(rotation);
-        LinearLayout export = new LinearLayout(this);
-        qr = button(export, "QR JSON", this::showQr);
-        content.addView(export);
         specifications = new CheckBox(this);
         specifications.setText("Use device specifications (type only)");
         if (BuildConfig.CLOUD_SPECIFICATIONS) {deviceSpecifications = true;specifications.setChecked(true);}
         specifications.setOnCheckedChangeListener((button, checked) -> { deviceSpecifications = checked;query(ifaa); });
         content.addView(specifications);
         if (!BuildConfig.CLOUD_QR_AUTO) {
+            LinearLayout firmwareOptions = new LinearLayout(this);
             CheckBox firmware = new CheckBox(this);
             firmware.setText("Use verified stock firmware geometry");
+            firmware.setTextSize(11);
             firmware.setOnCheckedChangeListener((button, checked) -> {stockFirmwareGeometry = checked;query(ifaa);});
-            content.addView(firmware);
+            firmwareOptions.addView(firmware,new LinearLayout.LayoutParams(0,-2,1));
+            CheckBox published = new CheckBox(this);
+            published.setText("Use published firmware geometry (unverified device)");
+            published.setTextSize(11);
+            published.setOnCheckedChangeListener((button, checked) -> {publishedFirmwareGeometry = checked;query(ifaa);});
+            firmwareOptions.addView(published,new LinearLayout.LayoutParams(0,-2,1));
+            content.addView(firmwareOptions);
         }
         report = new TextView(this);report.setTextIsSelectable(true);report.setTextSize(12);
         ScrollView scroll = new ScrollView(this);scroll.setFillViewport(false);scroll.addView(report);
@@ -177,6 +184,7 @@ public final class MainActivity extends Activity {
         ifaa = includeIfaa;
         boolean includeSpecifications = deviceSpecifications;
         boolean includeStockFirmware = stockFirmwareGeometry;
+        boolean includePublishedFirmware = publishedFirmwareGeometry;
         SystemUiDumpReader reader = systemUiDump;
         com.surcumference.fingerprintlocation.FirmwareComponentReader componentReader = firmwareReader;
         int request = ++generation;
@@ -199,12 +207,17 @@ public final class MainActivity extends Activity {
                                 Build.DISPLAY, Build.VERSION.INCREMENTAL)) {profile = candidate;break;}
                     options.stockFirmwareGeometry(profile);
                 }
+                if (includePublishedFirmware)
+                    options.publishedFirmwareGeometry(PublishedFirmwareGeometryProfile.NOTHING_A069_B4_1_260808_1352);
                 if (componentReader != null) options.stockFirmwareComponentReader(componentReader);
                 if (reader != null) options.systemUiDump(reader);
                 Resolution result = FingerprintLocation.query(this, display, options.build());
                 Geometry.DisplayFrame frame = FingerprintLocation.displayFrame(display);
                 JSONObject encoded = encode(result, frame, includeIfaa, reader != null, includeSpecifications);
                 encoded.put("stockFirmwareGeometry", includeStockFirmware);
+                encoded.put("publishedFirmwareGeometry", includePublishedFirmware);
+                if (result.selected != null && result.selected.source == Observation.Source.PUBLISHED_FIRMWARE_CONFIGURATION)
+                    encoded.put("configurationVerification","PUBLISHED_REPORT_ONLY");
                 encoded.put("firmwareComponentReader", componentReader != null);
                 if (includeStockFirmware && componentReader != null)
                     encoded.put("executionContext", "app-with-instrumentation-shell-firmware");
@@ -220,6 +233,7 @@ public final class MainActivity extends Activity {
                         stream.write(value.getBytes(StandardCharsets.UTF_8));
                     } catch (Exception error) {Log.e("FingerprintLocation", "Unable to save diagnostic", error);}
                     Log.i("FingerprintLocation", "FINGERPRINT_LOCATION_JSON=" + compact);
+                    QueryLog.emit(encoded);
                     if (sequence != null) sequence.result(encoded);
                     else if (autoQr) {
                         autoQr = false;showQr();
@@ -340,7 +354,7 @@ public final class MainActivity extends Activity {
         void drawn(JSONObject value) throws Exception {
             if (done || awaitingDrawCaptureId != value.getLong("captureElapsedRealtimeMs")) return;
             awaitingDrawCaptureId = 0;
-            main.postDelayed(this::advance,6000);
+            main.postDelayed(this::advance,BuildConfig.CLOUD_SEQUENCE_STAGE_MILLIS);
         }
         void fail(String reason) {if (!done) complete(reason);}
         void complete(String failure) {
@@ -391,7 +405,8 @@ public final class MainActivity extends Activity {
                 .put("buildId", Build.ID).put("buildDisplay", Build.DISPLAY).put("incremental", Build.VERSION.INCREMENTAL)
                 .put("androidRelease", Build.VERSION.RELEASE).put("sdk", Build.VERSION.SDK_INT)
                 .put("captureElapsedRealtimeMs", android.os.SystemClock.elapsedRealtime())
-                .put("libraryVersion", BuildConfig.VERSION_NAME).put("ifaa", includeIfaa)
+                .put("libraryVersion", BuildConfig.VERSION_NAME)
+                .put("deviceSpecificationPolicy", "unknown-or-generic-under-display-technology").put("ifaa", includeIfaa)
                 .put("deviceSpecifications", specifications).put("displayId", frame.displayId)
                 .put("width", frame.logicalWidth()).put("height", frame.logicalHeight())
                 .put("rotation", frame.rotation).put("status", result.status.name()).put("corroborated", result.corroborated);
@@ -427,7 +442,8 @@ public final class MainActivity extends Activity {
             value.put("presentation", "cloud-qr-over-keyguard")
                     .put("cloudMode", BuildConfig.CLOUD_SEQUENCE ? "sequence" : BuildConfig.CLOUD_SPECIFICATIONS ? "specifications" : "runtime")
                     .put("callingPackage",getPackageName())
-                    .put(BuildConfig.CLOUD_SEQUENCE ? "stageDisplayMs" : "autoCloseMs",BuildConfig.CLOUD_SEQUENCE ? 6000 : 120000)
+                    .put(BuildConfig.CLOUD_SEQUENCE ? "stageDisplayMs" : "autoCloseMs",
+                            BuildConfig.CLOUD_SEQUENCE ? BuildConfig.CLOUD_SEQUENCE_STAGE_MILLIS : 120000)
                     .put("keyguardLocked", keyguard != null && keyguard.isKeyguardLocked());
         }
         return value;

@@ -59,11 +59,17 @@ public class FrameworkProviderTest {
     @Test public void firmwareReaderIsExplicitAndInactiveWithoutProfile() {
         FingerprintLocation.Options defaults = new FingerprintLocation.Options.Builder().build();
         assertNull(defaults.stockFirmwareComponentReader);
+        assertNull(defaults.publishedFirmwareGeometry);
         FingerprintLocation.Options selected = new FingerprintLocation.Options.Builder()
                 .stockFirmwareComponentReader(path -> {throw new AssertionError("Reader must remain inactive");}).build();
         Context app = RuntimeEnvironment.getApplication();
         Display display = ((DisplayManager) app.getSystemService(Context.DISPLAY_SERVICE)).getDisplay(0);
         FingerprintLocation.query(app, display, selected);
+        FingerprintLocation.Options published = new FingerprintLocation.Options.Builder()
+                .publishedFirmwareGeometry(PublishedFirmwareGeometryProfile.NOTHING_A069_B4_1_260808_1352)
+                .stockFirmwareComponentReader(path -> {throw new AssertionError("Published report must not read firmware bytes");}).build();
+        assertNull(published.stockFirmwareGeometry);
+        FingerprintLocation.query(app,display,published);
     }
     @Test public void callerFirmwareErrorsFailClosedBeforeGeometry() {
         Context app = RuntimeEnvironment.getApplication();
@@ -347,6 +353,42 @@ public class FrameworkProviderTest {
             org.robolectric.util.ReflectionHelpers.setStaticField(android.os.Build.class,"MODEL",model);
         }
     }
+    @Test public void optionalTechnologyRefinementKeepsRuntimeBoundsAndRestoresWhenDisabled() {
+        Context app=RuntimeEnvironment.getApplication();
+        Display display=((DisplayManager)app.getSystemService(Context.DISPLAY_SERVICE)).getDisplay(0);
+        String maker=android.os.Build.MANUFACTURER,model=android.os.Build.MODEL;
+        boolean feature=app.getPackageManager().hasSystemFeature("android.hardware.fingerprint");
+        try {
+            org.robolectric.util.ReflectionHelpers.setStaticField(android.os.Build.class,"MANUFACTURER","vivo");
+            org.robolectric.util.ReflectionHelpers.setStaticField(android.os.Build.class,"MODEL","V2505A");
+            Shadows.shadowOf(app.getPackageManager()).setSystemFeature("android.hardware.fingerprint",true);
+            FingerprintLocation.Provider runtime=(context,frame,id,probe)->probe.add(new Observation(-1,"",
+                    Observation.Type.UNDER_DISPLAY,Observation.Source.CALLER_PROVIDER,Geometry.Space.CURRENT_NATURAL,
+                    Geometry.Bounds.circle(frame.naturalWidth/2.0,frame.naturalHeight*0.75,10),"runtime"));
+            FingerprintLocation.Options defaults=new FingerprintLocation.Options.Builder().properties(key->"")
+                    .includeVivoService(false).provider(runtime).build();
+            FingerprintLocation.Options enabled=new FingerprintLocation.Options.Builder().properties(key->"")
+                    .includeVivoService(false).provider(runtime).includeDeviceSpecifications(true).build();
+            Resolution before=FingerprintLocation.query(app,display,defaults);
+            Resolution enriched=FingerprintLocation.query(app,display,enabled);
+            Resolution restored=FingerprintLocation.query(app,display,defaults);
+            assertEquals(Observation.Type.UNDER_DISPLAY,before.sensorType);
+            assertEquals(Observation.Type.ULTRASONIC,enriched.sensorType);
+            assertEquals(Observation.Type.UNDER_DISPLAY,restored.sensorType);
+            assertEquals(Resolution.Status.FOUND,enriched.status);
+            assertEquals(before.bounds.centerX(),enriched.bounds.centerX(),0);
+            assertEquals(before.bounds.centerY(),enriched.bounds.centerY(),0);
+            assertEquals(before.bounds.width(),enriched.bounds.width(),0);
+            assertEquals(before.bounds.height(),enriched.bounds.height(),0);
+            assertEquals(Observation.Source.CALLER_PROVIDER,enriched.selected.source);
+            assertTrue(enriched.typeEvidence.stream().anyMatch(o->o.source==Observation.Source.DEVICE_SPECIFICATION));
+            assertFalse(restored.typeEvidence.stream().anyMatch(o->o.source==Observation.Source.DEVICE_SPECIFICATION));
+        } finally {
+            Shadows.shadowOf(app.getPackageManager()).setSystemFeature("android.hardware.fingerprint",feature);
+            org.robolectric.util.ReflectionHelpers.setStaticField(android.os.Build.class,"MANUFACTURER",maker);
+            org.robolectric.util.ReflectionHelpers.setStaticField(android.os.Build.class,"MODEL",model);
+        }
+    }
     @Test public void android12FieldsAreReadWithoutNewerMethods() {
         Resolution r=query(new Legacy31());assertEquals(Resolution.Status.FOUND,r.status);
         assertEquals(2100,r.bounds.centerY(),0);assertEquals(7,r.selected.sensorId);
@@ -507,12 +549,15 @@ public class FrameworkProviderTest {
         }
     }
     private Resolution sideArray(Geometry.DisplayFrame display,String fixture) {
+        return resourceArray(display,fixture,"config_sfps_sensor_props");
+    }
+    private Resolution resourceArray(Geometry.DisplayFrame display,String fixture,String resourceName) {
         Context base=RuntimeEnvironment.getApplication();
         android.content.res.Resources original=base.getResources();
         int fixtureId=original.getIdentifier(fixture,"array",base.getPackageName());assertNotEquals(0,fixtureId);
         android.content.res.Resources resources=new android.content.res.Resources(original.getAssets(),
                 original.getDisplayMetrics(),original.getConfiguration()) {
-            @Override public int getIdentifier(String name,String type,String pkg){return "config_sfps_sensor_props".equals(name)?fixtureId:0;}
+            @Override public int getIdentifier(String name,String type,String pkg){return resourceName.equals(name)?fixtureId:0;}
         };
         Context context=new ContextWrapper(base){@Override public android.content.res.Resources getResources(){return resources;}};
         Probe p=new Probe();AndroidProviders.resources(context,display,-1,p);return p.resolve(display,-1);
@@ -524,6 +569,21 @@ public class FrameworkProviderTest {
         Geometry.DisplayFrame external=new Geometry.DisplayFrame("local:2",1,1080,2400,1080,2400,0);
         assertEquals(Observation.Type.SIDE,sideArray(external,"sfps_external").sensorType);
         assertEquals(Observation.Type.UNKNOWN,sideArray(external,"sfps_default").sensorType);
+    }
+    @Test public void booleanAndColorCoordinatesCannotBecomeSensorEvidence() {
+        for(String name:new String[]{"udfps_boolean","udfps_color","sfps_boolean","sfps_color"}) {
+            Resolution result=resourceArray(frame,name,name.startsWith("udfps")?"config_udfps_sensor_props":"config_sfps_sensor_props");
+            assertEquals(name,Observation.Type.UNKNOWN,result.sensorType);assertNull(name,result.bounds);
+            assertTrue(name,result.issues.stream().anyMatch(i->i.code==Resolution.Issue.Code.INVALID_DATA));
+        }
+    }
+    @Test public void decimalAndHexSensorArraysRetainTheSameGeometry() {
+        for(String name:new String[]{"udfps_decimal","udfps_hex"}) {
+            Resolution result=resourceArray(frame,name,"config_udfps_sensor_props");
+            assertEquals(Resolution.Status.FOUND,result.status);assertEquals(Observation.Type.UNDER_DISPLAY,result.sensorType);
+            assertEquals(480,result.bounds.left,0);assertEquals(2040,result.bounds.top,0);
+            assertEquals(600,result.bounds.right,0);assertEquals(2160,result.bounds.bottom,0);
+        }
     }
     @Test public void malformedSideLocationArraysDoNotInventClassification() {
         for(String fixture:new String[]{"sfps_short","sfps_string","sfps_negative","sfps_zero","sfps_null","sfps_mixed","sfps_mixed_reversed"}) {

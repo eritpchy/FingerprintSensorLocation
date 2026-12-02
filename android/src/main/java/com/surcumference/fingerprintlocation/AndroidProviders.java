@@ -109,7 +109,7 @@ final class AndroidProviders {
                 if (array.length() != 3) throw new IllegalArgumentException();
                 for (int i = 0; i < 3; i++) {
                     TypedValue value = array.peekValue(i);
-                    if (value == null || value.type < TypedValue.TYPE_FIRST_INT || value.type > TypedValue.TYPE_LAST_INT)
+                    if (!coordinateInteger(value))
                         throw new IllegalArgumentException();
                 }
                 probe.add(new Observation(sensorId, "", UNDER_DISPLAY, FRAMEWORK_RESOURCE, NATIVE_NATURAL,
@@ -136,7 +136,7 @@ final class AndroidProviders {
                         if (entry.length() != 4 || entry.getString(0) == null) throw new IllegalArgumentException();
                         for (int field = 1; field < 4; field++) {
                             TypedValue value = entry.peekValue(field);
-                            if (value == null || value.type < TypedValue.TYPE_FIRST_INT || value.type > TypedValue.TYPE_LAST_INT)
+                            if (!coordinateInteger(value))
                                 throw new IllegalArgumentException();
                         }
                         if (entry.getInt(1, -1) < 0 || entry.getInt(2, -1) < 0 || entry.getInt(3, 0) <= 0)
@@ -150,6 +150,9 @@ final class AndroidProviders {
                 probe.add(new Observation(sensorId, displayId, SIDE, FRAMEWORK_RESOURCE,
                         NATIVE_NATURAL, null, provider));
         } catch (Exception error) { failure(provider, error, probe); }
+    }
+    private static boolean coordinateInteger(TypedValue value) {
+        return value != null && (value.type == TypedValue.TYPE_INT_DEC || value.type == TypedValue.TYPE_INT_HEX);
     }
     static void oem(Context context, Geometry.DisplayFrame frame, int sensorId, Probe probe) {
         SamsungFeatures.collect(context, frame, sensorId, probe);

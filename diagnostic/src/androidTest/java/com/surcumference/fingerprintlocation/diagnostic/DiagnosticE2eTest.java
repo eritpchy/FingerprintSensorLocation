@@ -11,6 +11,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.CompoundButton;
+import android.widget.TextView;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import java.io.ByteArrayOutputStream;
@@ -48,14 +49,16 @@ public final class DiagnosticE2eTest {
     @Test public void ordinaryAppAndExplicitSystemUiBridge() throws Exception {
         output = new File(context.getExternalFilesDir(null), "e2e/" + SystemClock.elapsedRealtime());
         assertTrue(output.mkdirs());
-        firebaseTestLab = "true".equals(shellReport("getprop firebase.test.lab").trim());
+        firebaseTestLab = "true".equals(android.provider.Settings.System.getString(
+                context.getContentResolver(), "firebase.test.lab"));
+        System.out.println("FINGERPRINT_TEST_ENVIRONMENT=firebaseTestLab:" + firebaseTestLab
+                + ":source:Settings.System");
         try {
             assertEquals("FPSLOC_SCRIPT_OK", shellScript("printf '%s\\n' FPSLOC_SCRIPT_OK").trim());
             captureFingerprintServiceReport();
             captureGoogleCoordinateReport();
             long start = SystemClock.elapsedRealtime();
-            activity = (MainActivity) instrumentation.startActivitySync(new Intent(context, MainActivity.class)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP));
+            activity = launchDiagnostic();
             JSONObject initial = capture("01-default", start, "ordinary-app");
             assertFalse(initial.getBoolean("ifaa"));
             click("Landscape");
@@ -76,24 +79,47 @@ public final class DiagnosticE2eTest {
             assertEquals(portrait.getString("sensorType"), restored.getString("sensorType"));
             assertEquals(portrait.getString("typeStatus"), restored.getString("typeStatus"));
             assertFalse(restored.getBoolean("deviceSpecifications"));
+            assertEquals("unknown-or-generic-under-display-technology",restored.getString("deviceSpecificationPolicy"));
             start = click("Use device specifications (type only)");
             JSONObject specifications = capture("07-specifications-on", start, "ordinary-app");
             assertTrue(specifications.getBoolean("deviceSpecifications"));
             assertEquals(restored.optString("bounds"), specifications.optString("bounds"));
             if ("KNOWN".equals(restored.getString("typeStatus"))) {
-                assertEquals(restored.getString("sensorType"), specifications.getString("sensorType"));
-                assertEquals(restored.getJSONArray("typeEvidence").toString(), specifications.getJSONArray("typeEvidence").toString());
+                String technology = expectedSpecificationTechnology(restored.getString("sensorType"));
+                assertEquals(technology == null ? restored.getString("sensorType") : technology,
+                        specifications.getString("sensorType"));
+                JSONArray runtimeEvidence = new JSONArray();int declarations = 0;
+                JSONArray evidence = specifications.getJSONArray("typeEvidence");
+                for (int i = 0; i < evidence.length(); i++) {
+                    JSONObject item = evidence.getJSONObject(i);
+                    if ("DEVICE_SPECIFICATION".equals(item.getString("source"))) {
+                        declarations++;assertEquals(technology,item.getString("type"));
+                    } else runtimeEvidence.put(item);
+                }
+                assertEquals(technology == null ? 0 : 1,declarations);
+                assertEquals(restored.getJSONArray("typeEvidence").toString(),runtimeEvidence.toString());
             }
-            String exteriorSpecification = "SHARP".equalsIgnoreCase(android.os.Build.MANUFACTURER)
+            String expectedSpecification = "SHARP".equalsIgnoreCase(android.os.Build.MANUFACTURER)
                     && "SH-01L".equals(android.os.Build.MODEL) ? "FRONT"
                     : "TECNO".equalsIgnoreCase(android.os.Build.MANUFACTURER)
-                    && "TECNO KI5k".equals(android.os.Build.MODEL) ? "SIDE" : null;
-            if (exteriorSpecification != null
+                    && "TECNO KI5k".equals(android.os.Build.MODEL) ? "SIDE"
+                    : "INFINIX".equalsIgnoreCase(android.os.Build.MANUFACTURER)
+                    && "Infinix X6525".equals(android.os.Build.MODEL) ? "SIDE"
+                    : "vivo".equalsIgnoreCase(android.os.Build.MANUFACTURER)
+                    && "vivo 1906".equals(android.os.Build.MODEL) ? "REAR"
+                    : "Sony".equalsIgnoreCase(android.os.Build.MANUFACTURER)
+                    && "XQ-DQ72".equals(android.os.Build.MODEL) ? "SIDE"
+                    : "realme".equalsIgnoreCase(android.os.Build.MANUFACTURER)
+                    && "RMX3760".equals(android.os.Build.MODEL) ? "SIDE"
+                    : "Google".equalsIgnoreCase(android.os.Build.MANUFACTURER)
+                    && "Pixel 9 Pro".equals(android.os.Build.MODEL) ? "ULTRASONIC" : null;
+            if (expectedSpecification != null
                     && "UNKNOWN".equals(restored.getString("typeStatus"))
                     && ("UNAVAILABLE".equals(restored.getString("status")) || "ACCESS_DENIED".equals(restored.getString("status")))
                     && context.getPackageManager().hasSystemFeature("android.hardware.fingerprint")) {
-                assertEquals(exteriorSpecification,specifications.getString("sensorType"));
-                assertEquals("NOT_UNDER_DISPLAY",specifications.getString("status"));
+                assertEquals(expectedSpecification,specifications.getString("sensorType"));
+                assertEquals("ULTRASONIC".equals(expectedSpecification) ? restored.getString("status")
+                        : "NOT_UNDER_DISPLAY",specifications.getString("status"));
                 assertFalse(specifications.has("bounds"));
                 assertEquals("DEVICE_SPECIFICATION",specifications.getJSONArray("typeEvidence").getJSONObject(0).getString("source"));
             }
@@ -219,18 +245,55 @@ public final class DiagnosticE2eTest {
             assertEquals(disabled.getString("status"), callerOff.getString("status"));
             assertEquals(disabled.optString("bounds"), callerOff.optString("bounds"));
             assertEquals(disabled.getString("sensorType"), callerOff.getString("sensorType"));
+            assertFalse(callerOff.getBoolean("publishedFirmwareGeometry"));
+            start = click("Use published firmware geometry (unverified device)");
+            JSONObject published = capture("21-published-on",start,"ordinary-app");
+            assertTrue(published.getBoolean("publishedFirmwareGeometry"));
+            assertFalse(published.getBoolean("stockFirmwareGeometry"));
+            assertFalse(published.getBoolean("firmwareComponentReader"));
+            com.surcumference.fingerprintlocation.core.StockFirmwareGeometryProfile nothing =
+                    com.surcumference.fingerprintlocation.core.StockFirmwareGeometryProfile.NOTHING_A069_B4_1_260808_1352;
+            boolean publishedEligible = nothing.matches(android.os.Build.MANUFACTURER,android.os.Build.MODEL,
+                    android.os.Build.DEVICE,android.os.Build.ID,android.os.Build.DISPLAY,android.os.Build.VERSION.INCREMENTAL)
+                    && nothing.supportsFrame(com.surcumference.fingerprintlocation.FingerprintLocation.displayFrame(activity.getWindowManager().getDefaultDisplay()))
+                    && context.getPackageManager().hasSystemFeature("android.hardware.fingerprint")
+                    && ("UNAVAILABLE".equals(callerOff.getString("status")) || "ACCESS_DENIED".equals(callerOff.getString("status")))
+                    && java.util.Arrays.asList("UNKNOWN","UNDER_DISPLAY","OPTICAL","ULTRASONIC").contains(callerOff.getString("sensorType"));
+            if (publishedEligible) {
+                assertStockBounds(published,"PUBLISHED_FIRMWARE_CONFIGURATION",nothing);
+                assertEquals("PUBLISHED_REPORT_ONLY",published.getString("configurationVerification"));
+            } else {
+                assertEquals(callerOff.getString("status"),published.getString("status"));
+                assertEquals(callerOff.optString("bounds"),published.optString("bounds"));
+            }
+            click("Landscape");
+            JSONObject publishedLandscape = captureOrientation("22-published-landscape",published,false);
+            click("Portrait");
+            JSONObject publishedPortrait = captureOrientation("23-published-portrait",publishedLandscape,true);
+            if (publishedEligible) {
+                assertStockBounds(publishedLandscape,"PUBLISHED_FIRMWARE_CONFIGURATION",nothing);
+                assertStockBounds(publishedPortrait,"PUBLISHED_FIRMWARE_CONFIGURATION",nothing);
+            }
+            start = click("Use published firmware geometry (unverified device)");
+            JSONObject publishedOff = capture("24-published-off",start,"ordinary-app");
+            assertFalse(publishedOff.getBoolean("publishedFirmwareGeometry"));
+            assertEquals(callerOff.getString("status"),publishedOff.getString("status"));
+            assertEquals(callerOff.optString("bounds"),publishedOff.optString("bounds"));
+            assertEquals(callerOff.getString("sensorType"),publishedOff.getString("sensorType"));
             verifyQr(initial.toString());
             click("Close");
             long deadline = SystemClock.elapsedRealtime() + 5000;
             while (!activity.isDestroyed() && SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(50);
             assertTrue("Close must finish the diagnostic", activity.isFinishing());
-            screenshot("21-closed");
+            screenshot("25-closed");
             JSONObject result = new JSONObject().put("schema", 1).put("libraryVersion", BuildConfig.VERSION_NAME)
                     .put("steps", steps).put("closed", true)
                     .put("stockProfileEligible", eligible).put("ordinaryStockCoordinatesFound", ordinaryStockFound)
                     .put("callerFirmwareBytesVerified", callerBytesVerified)
                     .put("callerFirmwareCoordinatesFound", callerBytesVerified && "FOUND".equals(callerStock.getString("status")))
                     .put("callerFirmwareExecutionContext", "instrumentation-shell; not ordinary-app access")
+                    .put("publishedProfileEligible",publishedEligible)
+                    .put("publishedConfigurationReturned","PUBLISHED_FIRMWARE_CONFIGURATION".equals(published.optString("source")))
                     .put("geometryAccuracy", "Not established by diagnostic screenshots or harness success");
             write(new File(output, "summary.json"), result.toString(2));
             System.out.println("FINGERPRINT_E2E_OUTPUT=" + output.getAbsolutePath());
@@ -243,6 +306,40 @@ public final class DiagnosticE2eTest {
             throw failure;
         } finally {
             if (activity != null && !activity.isFinishing()) instrumentation.runOnMainSync(activity::finish);
+        }
+    }
+    private MainActivity launchDiagnostic() throws Exception {
+        JSONObject evidence = new JSONObject().put("queryUid",android.os.Process.myUid())
+                .put("packageName",context.getPackageName());
+        Instrumentation.ActivityMonitor monitor = instrumentation.addMonitor(MainActivity.class.getName(),null,false);
+        try {
+            boolean explicitShell = "true".equals(InstrumentationRegistry.getArguments().getString("fpslocShellLaunch"));
+            if (!explicitShell) {
+                try {
+                    MainActivity launched = (MainActivity) instrumentation.startActivitySync(new Intent(context, MainActivity.class)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP));
+                    evidence.put("mode","instrumentation-startActivitySync");
+                    return launched;
+                } catch (RuntimeException failure) {
+                    evidence.put("initialLaunchFailure",failure.toString());
+                }
+            }
+            evidence.put("mode","instrumentation-shell-activity-start").put("explicitlySelected",explicitShell);
+            int launcherUid = Integer.parseInt(shellReport("id -u").trim());
+            evidence.put("launcherUid",launcherUid);
+            assertEquals("Launcher must use the ordinary test shell, not root",2000,launcherUid);
+            String component = context.getPackageName() + "/" + MainActivity.class.getName();
+            assertTrue(component.matches("[A-Za-z0-9_./]+"));
+            evidence.put("launchOutput",shellReport("am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n " + component));
+            android.app.Activity launched = monitor.waitForActivityWithTimeout(15000);
+            assertTrue("Owned Activity did not start",launched instanceof MainActivity);
+            instrumentation.waitForIdleSync();
+            evidence.put("activityObserved",true);
+            return (MainActivity) launched;
+        } finally {
+            instrumentation.removeMonitor(monitor);
+            write(new File(output,"launch-evidence.json"),evidence.toString(2));
+            System.out.println("FINGERPRINT_LAUNCH_META=" + evidence);
         }
     }
     private void verifyQr(String json) throws Exception {
@@ -324,14 +421,26 @@ public final class DiagnosticE2eTest {
         write(new File(output, name + ".json"), value.toString(2));
         return value;
     }
+    private static String expectedSpecificationTechnology(String runtimeType) {
+        if (!"UNDER_DISPLAY".equals(runtimeType)) return null;
+        String maker = android.os.Build.MANUFACTURER, model = android.os.Build.MODEL;
+        if ("vivo".equalsIgnoreCase(maker) && "V2505A".equals(model)
+                || "samsung".equalsIgnoreCase(maker) && "SM-S928U1".equals(model)
+                || "Google".equalsIgnoreCase(maker) && "Pixel 9 Pro".equals(model)) return "ULTRASONIC";
+        if ("Nothing".equalsIgnoreCase(maker) && "A069".equals(model)
+                || "samsung".equalsIgnoreCase(maker) && "SM-A315N".equals(model)) return "OPTICAL";
+        return null;
+    }
     private JSONObject capture(String name, long start, String executionContext) throws Exception {
         long deadline = SystemClock.elapsedRealtime() + 20000;
         JSONObject value = null;
+        String queryText = null;
         while (SystemClock.elapsedRealtime() < deadline) {
             try {
-                JSONObject candidate = new JSONObject(read(new File(context.getFilesDir(), "latest.json")));
+                String text = read(new File(context.getFilesDir(), "latest.json"));
+                JSONObject candidate = new JSONObject(text);
                 if (candidate.getLong("captureElapsedRealtimeMs") >= start
-                        && executionContext.equals(candidate.getString("executionContext"))) {value = candidate;break;}
+                        && executionContext.equals(candidate.getString("executionContext"))) {value = candidate;queryText = text;break;}
             } catch (IOException | org.json.JSONException pending) { /* The query file may still be writing. */ }
             SystemClock.sleep(50);
         }
@@ -375,7 +484,7 @@ public final class DiagnosticE2eTest {
         } else assertFalse(value.has("bounds"));
         instrumentation.waitForIdleSync();
         write(new File(output, name + ".json"), value.toString(2));
-        screenshot(name);
+        screenshot(name, queryText);
         steps.put(new JSONObject().put("name", name).put("status", value.getString("status"))
                 .put("executionContext", executionContext).put("rotation", value.getInt("rotation")));
         return value;
@@ -499,6 +608,9 @@ public final class DiagnosticE2eTest {
         }
     }
     private void screenshot(String name) throws IOException {
+        screenshot(name, null);
+    }
+    private void screenshot(String name, String queryText) throws IOException {
         if (!name.endsWith("-closed")) {
             final boolean[] focused = {false};
             instrumentation.runOnMainSync(() -> focused[0] = activity != null && activity.hasWindowFocus());
@@ -509,26 +621,68 @@ public final class DiagnosticE2eTest {
             try { assertTrue("Diagnostic did not render before screenshot", drawn.await(3, TimeUnit.SECONDS)); }
             catch (InterruptedException interrupted) {Thread.currentThread().interrupt();throw new IOException(interrupted);}
         }
+        if (queryText != null) assertRenderedReport(queryText);
         Bitmap bitmap = instrumentation.getUiAutomation().takeScreenshot();
         assertNotNull("Screenshot unavailable for " + name, bitmap);
         try (FileOutputStream stream = new FileOutputStream(new File(output, name + ".png"))) {
+            if (queryText != null) {
+                assertRenderedReport(queryText);
+                try {
+                    JSONObject query = new JSONObject(queryText);
+                    assertEquals("Screenshot width differs from query", query.getInt("width"), bitmap.getWidth());
+                    assertEquals("Screenshot height differs from query", query.getInt("height"), bitmap.getHeight());
+                } catch (org.json.JSONException error) {throw new IOException("Invalid screenshot query",error);}
+            }
             assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream));
         } finally {bitmap.recycle();}
-        if (firebaseTestLab) publishScreenshot(name);
+        if (firebaseTestLab) publishScreenshot(name, queryText);
     }
-    private void publishScreenshot(String name) {
+    private void assertRenderedReport(String text) {
+        instrumentation.runOnMainSync(() -> assertTrue("Diagnostic report changed during screenshot",
+                hasText(activity.getWindow().getDecorView(),text)));
+    }
+    private boolean hasText(View view, String text) {
+        if (view instanceof TextView && text.contentEquals(((TextView)view).getText())) return true;
+        if (view instanceof ViewGroup) for (int i=0;i<((ViewGroup)view).getChildCount();i++)
+            if (hasText(((ViewGroup)view).getChildAt(i),text)) return true;
+        return false;
+    }
+    private void publishScreenshot(String name, String queryText) throws IOException {
         File source = new File(output, name + ".png");
         String destination = "/sdcard/screenshots/fpsloc-" + output.getName() + "-" + name + ".png";
         try {
             String copied = shellScript("mkdir -p /sdcard/screenshots && cp " + shellQuote(source.getAbsolutePath())
                     + " " + shellQuote(destination) + " && sha256sum " + shellQuote(destination));
             String digest = copied.trim().split("\\s+", 2)[0];
+            java.security.MessageDigest sha = java.security.MessageDigest.getInstance("SHA-256");
+            try (FileInputStream input = new FileInputStream(source)) {
+                byte[] buffer = new byte[8192]; int count;
+                while ((count = input.read(buffer)) != -1) sha.update(buffer, 0, count);
+            }
+            StringBuilder expected = new StringBuilder();
+            for (byte value : sha.digest()) expected.append(String.format("%02x", value & 0xff));
+            assertEquals("Exported screenshot bytes differ for " + name, expected.toString(), digest);
             JSONObject metadata = new JSONObject().put("name", name).put("destination", destination)
                     .put("source", "UiAutomation.takeScreenshot").put("executionContext", "instrumentation-shell-copy")
-                    .put("sha256", digest).put("copied", digest.matches("[0-9a-f]{64}"));
+                    .put("sha256", digest).put("sourceSha256", expected.toString()).put("copied", true)
+                    .put("queryBound",queryText != null);
+            if (queryText != null) {
+                JSONObject query = new JSONObject(queryText);
+                byte[] raw = query.toString().getBytes(StandardCharsets.UTF_8);
+                StringBuilder queryHash = new StringBuilder();
+                for (byte value : java.security.MessageDigest.getInstance("SHA-256").digest(raw))
+                    queryHash.append(String.format(java.util.Locale.ROOT,"%02x",value & 255));
+                metadata.put("queryCaptureElapsedRealtimeMs",query.getLong("captureElapsedRealtimeMs"))
+                        .put("querySha256",queryHash.toString()).put("queryBytes",raw.length)
+                        .put("queryExecutionContext",query.getString("executionContext"))
+                        .put("installedApkSha256",query.getJSONObject("installedApk").getString("sha256"))
+                        .put("width",query.getInt("width")).put("height",query.getInt("height"))
+                        .put("rotation",query.getInt("rotation"));
+            }
             System.out.println("FINGERPRINT_SCREENSHOT_EXPORT=" + metadata);
         } catch (Exception error) {
             System.out.println("FINGERPRINT_SCREENSHOT_EXPORT_ERROR=" + error.getClass().getName());
+            throw new IOException("Screenshot export failed for " + name, error);
         }
     }
     private static String shellQuote(String value) {

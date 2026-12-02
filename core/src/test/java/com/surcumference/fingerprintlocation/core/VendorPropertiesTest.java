@@ -59,6 +59,63 @@ public class VendorPropertiesTest {
         Map<String,String> m=new HashMap<>();m.put("persist.vendor.fingerprint.sensor_type","optical");
         assertEquals(UNAVAILABLE,read(m).status);
     }
+    private Map<String,String> oplusLocation(String location) {
+        Map<String,String> values=new HashMap<>();
+        values.put("persist.vendor.fingerprint.sensor_type","optical");
+        values.put("persist.vendor.fingerprint.optical.iconsize","195");
+        values.put("persist.vendor.fingerprint.optical.sensorlocation",location);
+        return values;
+    }
+    @Test public void oplusExplicitLocationUsesDeclaredDisplayAndFirstIntegerRadius() {
+        Map<String,String> values=oplusLocation("632::2520::1");
+        for(String bottom:new String[]{null,"0","00"}) {
+            values.put("persist.vendor.fingerprint.optical.iconlocation",bottom);
+            Resolution r=read(values);assertEquals(FOUND,r.status);
+            GeometryTest.same(new double[]{535,2423,729,2617},r.bounds);
+            assertEquals("local:1",r.selected.displayId);
+            assertEquals(Observation.Source.OPLUS_PROPERTIES,r.selected.source);
+        }
+    }
+    @Test public void oplusLocationDoesNotApplyFirstRadiusToAnotherDisplay() {
+        assertEquals(UNAVAILABLE,read(oplusLocation("632::2000::2|632::2520::1")).status);
+        assertEquals(FOUND,read(oplusLocation("632::2520::1|632::2000::2")).status);
+    }
+    @Test public void oplusPositiveIconOffsetRetainsPrecedenceOverExplicitLocation() {
+        Map<String,String> values=oplusLocation("not-valid");
+        values.put("persist.vendor.fingerprint.optical.iconlocation","260");
+        assertEquals(FOUND,read(values).status);
+        assertEquals(2520,read(values).bounds.centerY(),0);
+    }
+    @Test public void oplusLocationNeverInventsTypeOrRadius() {
+        Map<String,String> values=oplusLocation("632::2520");
+        values.remove("persist.vendor.fingerprint.sensor_type");assertEquals(UNAVAILABLE,read(values).status);
+        values.put("persist.vendor.fingerprint.sensor_type","side");assertEquals(NOT_UNDER_DISPLAY,read(values).status);
+        assertNull(read(values).bounds);
+        values.put("persist.vendor.fingerprint.sensor_type","optical");
+        for(String size:new String[]{null,"","0","1","-195","NaN","195.5","2147483648"}) {
+            values.put("persist.vendor.fingerprint.optical.iconsize",size);
+            assertNotEquals(String.valueOf(size),FOUND,read(values).status);
+        }
+    }
+    @Test public void oplusLocationUsesSideKeyOnlyWhenOpticalKeyIsAbsent() {
+        Map<String,String> values=oplusLocation("");
+        values.put("persist.vendor.fingerprint.side.sensorlocation","632::2520");
+        assertEquals(FOUND,read(values).status);
+        values.put("persist.vendor.fingerprint.optical.sensorlocation","bad");
+        assertEquals(UNAVAILABLE,read(values).status);
+    }
+    @Test public void malformedOplusLocationsCannotYieldGeometry() {
+        for(String location:new String[]{"632", "632:::2520", "632::2520::1::extra", "632::NaN", "-1::2520",
+                "632::2147483648", "632::2520|", "632::2520::1|bad", "0::0", "632::9999", "632::2520::local:1"})
+            assertNotEquals(location,FOUND,read(oplusLocation(location)).status);
+    }
+    @Test public void oplusExplicitLocationScalesAndRotatesWithNativeAxes() {
+        Map<String,String> values=oplusLocation("632::2520::1");
+        Geometry.DisplayFrame rotated=new Geometry.DisplayFrame("local:1",0,632,1390,1264,2780,1);
+        Probe p=new Probe();VendorProperties.collect(values::get,rotated,-1,UNKNOWN,p);
+        Resolution r=p.resolve(rotated,-1);assertEquals(FOUND,r.status);
+        GeometryTest.same(new double[]{1211.5,267.5,1308.5,364.5},r.bounds);
+    }
     @Test public void bothXiaomiPropertyGenerationsAreRead() {
         for(String prefix:new String[]{"persist.sys.fp.fod.","persist.vendor.sys.fp.fod."}) {
             Map<String,String> m=new HashMap<>();m.put(prefix+"location.X_Y","453,1640");m.put(prefix+"size.width_height","173,173");
@@ -73,7 +130,39 @@ public class VendorPropertiesTest {
     @Test public void samsungSemicolonListIsSupportedWithoutGuessingDisplayOrder() {
         Map<String,String> m=new HashMap<>();m.put("ro.vendor.fingerprint.type","udfps");
         m.put("ro.vendor.fingerprint.sensor_location","632|2000|95|local:2;632|2520|97|local:1");
-        assertEquals(2520,read(m).bounds.centerY(),0);
+        Resolution r=read(m);assertEquals(UNDER_DISPLAY,r.sensorType);
+        assertEquals(2520,r.bounds.centerY(),0);
+    }
+    @Test public void genericUdfpsPropertiesDoNotGuessTechnology() {
+        for(String key:new String[]{"persist.vendor.fingerprint.type","ro.vendor.fingerprint.type",
+                "persist.vendor.fingerprint.sensor_type"}) {
+            Map<String,String> values=new HashMap<>();values.put(key," UDFPS ");
+            Resolution r=read(values);assertEquals(key,UNDER_DISPLAY,r.sensorType);
+            assertEquals(UNAVAILABLE,r.status);assertNull(r.bounds);
+        }
+    }
+    @Test public void genericUdfpsDoesNotConflictWithExplicitTechnology() {
+        for(Observation.Type technology:new Observation.Type[]{OPTICAL,ULTRASONIC}) {
+            Probe probe=new Probe();probe.add(new Observation(-1,"",technology,Observation.Source.ANDROID_PROPERTIES,
+                    Geometry.Space.NATIVE_NATURAL,null,"explicit-framework-type"));
+            VendorProperties.collect(key->"ro.vendor.fingerprint.type".equals(key)?"udfps":null,
+                    frame,-1,technology,probe);
+            Resolution r=probe.resolve(frame,-1);assertEquals(technology,r.sensorType);
+            assertEquals(UNAVAILABLE,r.status);assertNull(r.bounds);
+            int generic=0;
+            for(Observation evidence:r.typeEvidence) if(evidence.source==Observation.Source.ROM_PROPERTIES) {
+                assertEquals(UNDER_DISPLAY,evidence.type);generic++;
+            }
+            assertEquals(1,generic);
+        }
+    }
+    @Test public void genericAndExplicitPropertyTypesRetainSpecificRuntimeTechnology() {
+        for(String technology:new String[]{"optical","ultrasonic"}) {
+            Map<String,String> values=new HashMap<>();values.put("persist.vendor.fingerprint.type","udfps");
+            values.put("ro.vendor.fingerprint.type",technology);
+            Resolution r=read(values);assertEquals(VendorProperties.type(technology),r.sensorType);
+            assertEquals(UNAVAILABLE,r.status);assertNull(r.bounds);
+        }
     }
     @Test public void geometryWithoutSensorTypeDoesNotImplyUnderDisplay() {
         Map<String,String> m=new HashMap<>();m.put("persist.vendor.fingerprint.sensor_location","632|2520|97");
@@ -143,6 +232,20 @@ public class VendorPropertiesTest {
     @Test public void oplusBackDeclarationIsRearPlacement() {
         Map<String,String> values=new HashMap<>();values.put("persist.vendor.fingerprint.sensor_type","back");
         assertEquals(REAR,read(values).sensorType);assertEquals(NOT_UNDER_DISPLAY,read(values).status);
+    }
+    @Test public void frontPropertyDoesNotImplyHomeButtonIntegration() {
+        for(String key:new String[]{"persist.vendor.fingerprint.type","ro.vendor.fingerprint.type",
+                "persist.vendor.fingerprint.sensor_type"}) {
+            Map<String,String> values=new HashMap<>();values.put(key," FRONT ");
+            Resolution r=read(values);assertEquals(key,FRONT,r.sensorType);
+            assertEquals(NOT_UNDER_DISPLAY,r.status);assertNull(r.bounds);
+            assertEquals(FRONT,r.typeEvidence.get(0).type);
+            values.put(key,"home");assertEquals(HOME,read(values).sensorType);
+            Probe probe=new Probe();probe.add(new Observation(-1,"",HOME,Observation.Source.ANDROID_PROPERTIES,
+                    Geometry.Space.NATIVE_NATURAL,null,"framework-home"));
+            VendorProperties.collect(k->key.equals(k)?"front":null,frame,-1,HOME,probe);
+            assertEquals(HOME,probe.resolve(frame,-1).sensorType);
+        }
     }
 
 }

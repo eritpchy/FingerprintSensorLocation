@@ -81,11 +81,13 @@ public enum StockFirmwareGeometryProfile {
             probe.issue(provenance, Resolution.Issue.Code.UNTRUSTED_SOURCE); return;
         }
         if (!supportsFrame(frame)) {probe.issue(provenance, Resolution.Issue.Code.INVALID_DATA); return;}
-        Geometry.Bounds bounds = this == NOTHING_A069_B4_1_260808_1352
-                ? Geometry.Bounds.circle(612, 2485, 103) : Geometry.Bounds.circle(672, 2261, 115);
         probe.add(new Observation(-1, "", Observation.Type.UNDER_DISPLAY, source,
-                Geometry.Space.NATIVE_NATURAL, bounds, provenance + " verified component sha256=" + verifiedHashes
+                Geometry.Space.NATIVE_NATURAL, configurationBounds(), provenance + " verified component sha256=" + verifiedHashes
                         + (this == GOOGLE_PIXEL_8_PRO_BP1A_250505_005_B1 ? " CDT platform=4 product=2" : "")));
+    }
+    Geometry.Bounds configurationBounds() {
+        return this == NOTHING_A069_B4_1_260808_1352
+                ? Geometry.Bounds.circle(612, 2485, 103) : Geometry.Bounds.circle(672, 2261, 115);
     }
     private static boolean cdt(byte[] bytes, int expected) {
         return bytes != null && bytes.length == 4 && bytes[0] == 0 && bytes[1] == 0
